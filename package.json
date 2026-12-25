@@ -1,0 +1,4 @@
+{"name":"a-dark-web","private":true,"type":"module",
+"scripts":{"dev":"tsx server.ts","build":"next build","start":"NODE_ENV=production tsx server.ts","typecheck":"tsc --noEmit"},
+"dependencies":{"next":"^15","react":"^19","react-dom":"^19","ws":"^8","zustand":"^5","tsx":"^4"},
+"devDependencies":{"typescript":"^5","@types/node":"^22","@types/react":"^19","@types/react-dom":"^19","@types/ws":"^8","tailwindcss":"^4","@tailwindcss/postcss":"^4"}}
