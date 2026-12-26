@@ -1,7 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { useStore } from './useStore';
-import type { ClientMessage } from './types/system';
+import { useStore } from './store';
 
 /* Password and passphrase are checked by the server. Face presence is a local convenience check only. No fingerprint. */
 export default function SecurityGate({ send, cancel }: { send: (m: ClientMessage) => void; cancel: () => void }) {
