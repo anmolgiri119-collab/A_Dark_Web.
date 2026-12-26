@@ -1,9 +1,6 @@
 "use client";
 import { useStore } from "../store/useStore";
 import type { LogCategory } from "../types/system";
-
-import type { LogCategory } from "@/types/system";
-
 const ROW = 18, VIEW = 480;
 const FILTERS = ["all", "voice", "system", "security"];
 
