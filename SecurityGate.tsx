@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { useStore } from "../../store/useStore";
+import { useStore } from './store/useStore';
 import type { ClientMessage } from "../../types/system";
 
 /* Password and passphrase are checked by the server. Face presence is a local convenience check only. No fingerprint. */
