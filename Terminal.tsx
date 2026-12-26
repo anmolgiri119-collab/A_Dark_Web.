@@ -1,6 +1,7 @@
 "use client";
-import { useStore, memo, useMemo } from 'react';
-import { LogCategory } from './types/system';
+import { memo, useMemo, useState, useRef } from 'react';
+import { useStore } from './store/useStore';
+import type { LogCategory } from './types/system';
 
 const ROW = 18, VIEW = 480;
 const FILTERS = ["all", "voice", "system", "security"];
