@@ -1,7 +1,7 @@
 "use client";
+import { useStore } from "../store/useStore";
+import type { LogCategory } from "../types/system";
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { useStore } from "@/store/useStore";
 import type { LogCategory } from "@/types/system";
 
 const ROW = 18, VIEW = 480;
