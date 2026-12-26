@@ -1,7 +1,8 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState } from "import { useStore } from '@/store/useStore'
-import type { LogCategory } from "../types/system";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "@/store/useStore";
+import type { LogCategory } from "@/types/system";
 
 const ROW = 18, VIEW = 480;
 const FILTERS = ["all", "voice", "system", "security"];
@@ -11,6 +12,7 @@ export default memo(function Terminal() {
   const [filter, setFilter] = useState("all");
   const [top, setTop] = useState(0);
   const box = useRef<HTMLDivElement>(null);
+
   const shown = useMemo(() => filter === "all" ? logs : logs.filter(l => l.category === filter), [logs, filter]);
 
   useEffect(() => {
