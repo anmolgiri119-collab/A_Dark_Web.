@@ -22,7 +22,11 @@ export function useEncryptedSocket() {
     w.onmessage = ({ data: m }: MessageEvent<FromWorker>) => {
       if (m.kind === "ready") useStore.setState({ conn: "gate" });
       else if (m.kind === "session") useStore.setState(m.unlocked ? { conn: "secure", gateError: "" } : { ...wiped, conn: "gate", gateError: m.error ?? "" });
-      else if (m.kind === "closed") disconnect();
+      else if (m.kind === "closed") {
+        const failed = useStore.getState().conn === "connecting";
+        disconnect();
+        useStore.setState({ notice: failed ? "Could not connect. Check the token and that server.ts is running." : "Connection closed" });
+      }
       else if (m.kind === "latency") useStore.setState({ latency: m.ms });
       else if (m.kind === "devices") useStore.setState({ devices: m.devices });
       else if (m.kind === "logs") useStore.setState(s => ({ logs: s.logs.concat(m.entries).slice(-5000) }));

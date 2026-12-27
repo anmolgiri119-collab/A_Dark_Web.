@@ -25,10 +25,12 @@ Firewall the port to your LAN and never port-forward it.
     lib/                 crypto.ts, intents.ts
     hooks/               useEncryptedSocket.ts, useVoiceCommand.ts
     store/useStore.ts    Zustand state
-    components/          VoiceVisualizer.tsx
+    components/          Terminal.tsx, VoiceVisualizer.tsx, security/SecurityGate.tsx
+    workers/             streamWorker.ts (socket and encryption)
     app/                 layout, page, styles
 
 ## Limits
+- **Netlify** hosts only the dashboard page. It does not run `server.ts`, so pairing, devices and live logs work only when you run the server yourself.
 - **Lock** only blocks the node inside this console. Real remote lock/disconnect needs an agent on each device.
 - **CPU/RAM** are real for the host running the server ("workstation"); others show n/a without an agent.
 - **Ping** is a TCP connection check to the listed port, not ICMP.
