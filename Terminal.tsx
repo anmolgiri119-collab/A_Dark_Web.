@@ -1,6 +1,4 @@
-
-"use client";
-
+"use client"
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
 import type { LogCategory } from "../types/system";
