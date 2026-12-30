@@ -1,5 +1,5 @@
 "use client";
-
+import PasskeyAuth from './PasskeyAuth'
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Terminal from "../components/Terminal";
@@ -60,6 +60,7 @@ export default function Dashboard() {
   ];
 
   return (
+    <PasskeyAuth />
     <main className="mx-auto max-w-[1440px] p-4 space-y-4">
       <header className="flex items-center justify-between gap-3">
         <h1 className="text-2xl text-cyan-400 font-bold">
