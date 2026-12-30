@@ -1,4 +1,4 @@
-"use client
+"use client"
 import { memo, useMemo, useState, useRef } from 'react';
 import { useStore } from '../store/useStore';
 
