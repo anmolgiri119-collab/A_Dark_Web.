@@ -1,71 +1,198 @@
-"use client"
-import { memo, useMemo, useState, useRef } from 'react';
-import { useStore } from './store/useStore';
 
-import type { LogCategory } from './types/system';
+"use client";
 
-const ROW = 18, VIEW = 480;
-const FILTERS = ["all", "voice", "system", "security"];
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "../store/useStore";
+import type { LogCategory } from "../types/system";
 
-export default memo(function Terminal() {
-  const logs = useStore(s => s.frozen ?? s.logs);
-  const [filter, setFilter] = useState("all");
-  const [top, setTop] = useState(0);
-  const box = useRef<HTMLDivElement>(null);
+const ROW_HEIGHT = 18;
+const VIEW_HEIGHT = 480;
+const BUFFER_ROWS = 10;
 
-  const shown = useMemo(() => filter === "all" ? logs : logs.filter(l => l.category === filter), [logs, filter]);
+const FILTERS = [
+  "all",
+  "voice",
+  "system",
+  "security",
+  "error",
+] as const;
 
+type FilterValue = "all" | LogCategory;
+
+function Terminal() {
+  // Read terminal logs from the global store.
+  const logs = useStore((state) => state.frozen ?? state.logs);
+
+  // Terminal filter state.
+  const [filter, setFilter] = useState<FilterValue>("all");
+
+  // Virtual scrolling state.
+  const [scrollTop, setScrollTop] = useState(0);
+
+  // References.
+  const containerRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+
+  // Filter logs.
+  const displayedLogs = useMemo(() => {
+    if (filter === "all") {
+      return logs;
+    }
+
+    return logs.filter((log) => log.category === filter);
+  }, [logs, filter]);
+
+  // Automatically scroll to the latest log.
   useEffect(() => {
-    let id: number;
-    const loop = () => {
-      if (following) box.current?.scrollTo({ top: 9999, behavior: "auto" });
-      id = requestAnimationFrame(loop);
-    };
-    id = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(id);
-  }, [shown]);
+    const animationId = requestAnimationFrame(() => {
+      const container = containerRef.current;
 
-  const first = Math.max(0, Math.min(Math.floor(top / 20), Math.max(0, shown.length - ROW)));
+      if (followRef.current && container) {
+        container.scrollTop = container.scrollHeight;
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(animationId);
+    };
+  }, [displayedLogs]);
+
+  // Calculate visible rows.
+  const firstRow = Math.max(
+    0,
+    Math.min(
+      Math.floor(scrollTop / ROW_HEIGHT),
+      displayedLogs.length - 1
+    ) - 5
+  );
+
+  const visibleCount =
+    Math.ceil(VIEW_HEIGHT / ROW_HEIGHT) + BUFFER_ROWS;
+
+  const visibleLogs = displayedLogs.slice(
+    firstRow,
+    firstRow + visibleCount
+  );
+
+  // Clear terminal logs.
+  const clearLogs = () => {
+    useStore.setState((state) => ({
+      logs: [],
+      frozen: state.frozen ? [] : null,
+    }));
+
+    setScrollTop(0);
+
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  };
+
+  // Handle scrolling.
+  const handleScroll = (
+    event: React.UIEvent<HTMLDivElement>
+  ) => {
+    const element = event.currentTarget;
+
+    const distanceFromBottom =
+      element.scrollHeight -
+      element.scrollTop -
+      element.clientHeight;
+
+    followRef.current =
+      distanceFromBottom < ROW_HEIGHT * 2;
+
+    setScrollTop(element.scrollTop);
+  };
 
   return (
     <>
-      <h2 className="font-semibold">Real-time Logs</h2>
+      <h2 className="font-semibold">
+        Real-time event stream
+      </h2>
+
+      {/* Filter controls */}
       <div className="flex flex-wrap gap-1">
-        {FILTERS.map(f => (
+        {FILTERS.map((item) => (
           <button
-            key={f}
-            aria-label={`Filter by ${f}`}
-            className="btn"
-            style={{
-              borderColor: filter === f ? "#8b5cf6" : undefined,
-              color: filter === f ? "#a855f7" : undefined,
-            }}
-            onClick={() => setFilter(f)}
+            key={item}
+            type="button"
+            aria-pressed={filter === item}
+            className={`btn capitalize ${
+              filter === item
+                ? "text-cyan-400"
+                : ""
+            }`}
+            onClick={() =>
+              setFilter(item as FilterValue)
+            }
           >
-            {f}
+            {item === "error" ? "errors" : item}
           </button>
         ))}
+
+        <button
+          type="button"
+          className="btn"
+          onClick={clearLogs}
+        >
+          Clear
+        </button>
       </div>
+
+      {/* Terminal output */}
       <div
-        ref={box}
-        style={{ height: VIEW, overflowY: "auto" }}
-        onScroll={e => {
-          const el = e.currentTarget;
-          const idx = Math.max(0, Math.floor(el.scrollTop / 20));
-          setTop(idx);
-        }}
+        ref={containerRef}
+        style={{ height: VIEW_HEIGHT }}
+        className="overflow-auto rounded-lg bg-black/40 px-3 font-mono text-xs"
+        onScroll={handleScroll}
+        role="log"
+        aria-label="Real-time terminal event stream"
+        aria-live="off"
       >
-        <div style={{ height: shown.length * ROW, position: "relative" }}>
-          {shown.slice(first, first + Math.ceil(VIEW / ROW) + 1).map(l => {
-            const text = JSON.stringify(l, null, 2);
+        {/* Virtual scrolling container */}
+        <div
+          style={{
+            height: displayedLogs.length * ROW_HEIGHT,
+            position: "relative",
+          }}
+        >
+          {visibleLogs.map((log, index) => {
+            const logText =
+              JSON.stringify({
+                type: log.category,
+                message: log.message,
+                ...log.data,
+              }) ?? "";
+
+            const isError =
+              log.category === "error";
+
             return (
               <div
-                key={l.id}
-                title={text}
-                style={{ top: shown.indexOf(l) * ROW, height: ROW, position: "absolute" }}
-                className="w-full truncate text-slate-400 font-mono text-xs hover:bg-slate-800/40 p-2"
+                key={log.id}
+                title={logText}
+                style={{
+                  position: "absolute",
+                  top:
+                    (firstRow + index) *
+                    ROW_HEIGHT,
+                  height: ROW_HEIGHT,
+                  lineHeight: `${ROW_HEIGHT}px`,
+                  left: 0,
+                  right: 0,
+                }}
+                className={`w-full truncate ${
+                  isError
+                    ? "text-rose-400"
+                    : "text-slate-300"
+                }`}
               >
-                {l.message}
+                [{new Date(log.at).toLocaleTimeString(
+                  "en-GB"
+                )}]
+                {" "}
+                {logText}
               </div>
             );
           })}
@@ -73,4 +200,6 @@ export default memo(function Terminal() {
       </div>
     </>
   );
-});
+}
+
+export default memo(Terminal);
