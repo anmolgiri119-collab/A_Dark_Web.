@@ -87,10 +87,10 @@ function Terminal() {
     }
   };
 
+  
   // Handle scrolling.
   const handleScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const element = event.currentTarget;
-
     const distanceFromBottom =
       element.scrollHeight - element.scrollTop - element.clientHeight;
   };
