@@ -20,16 +20,17 @@ const BUFFER_ROWS = 10;
 
 type FilterValue = "all" | LogCategory;
 
+// Removed "error" because it is not present
+// in the project's LogCategory type.
 const FILTERS: FilterValue[] = [
   "all",
   "voice",
   "system",
   "security",
-  "error",
 ];
 
 function Terminal() {
-  // Get logs from global store.
+  // Read terminal logs from global store.
   const logs = useStore(
     (state) => state.frozen ?? state.logs
   );
@@ -56,7 +57,7 @@ function Terminal() {
     );
   }, [logs, filter]);
 
-  // Automatically follow latest logs.
+  // Automatically scroll to latest log.
   useEffect(() => {
     const animationId = requestAnimationFrame(() => {
       const container = containerRef.current;
@@ -94,16 +95,16 @@ function Terminal() {
   const bottomSpacerHeight =
     Math.max(
       0,
-      displayedLogs.length - firstRow - visibleLogs.length
+      displayedLogs.length -
+        firstRow -
+        visibleLogs.length
     ) * ROW_HEIGHT;
 
   // Clear terminal logs.
   const clearLogs = () => {
     useStore.setState((state) => ({
       logs: [],
-      frozen: state.frozen !== null
-        ? []
-        : null,
+      frozen: state.frozen ? [] : null,
     }));
 
     setScrollTop(0);
@@ -125,19 +126,19 @@ function Terminal() {
       element.scrollTop -
       element.clientHeight;
 
-    // Follow logs only when near the bottom.
     followRef.current =
       distanceFromBottom <= ROW_HEIGHT * 2;
 
-    // Update virtual scrolling position.
     setScrollTop(element.scrollTop);
   };
 
   // Render terminal.
   return (
     <div className="flex flex-col w-full gap-2">
+
       {/* Terminal controls */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
+
         <div className="flex items-center gap-2 flex-wrap">
           {FILTERS.map((item) => (
             <button
@@ -146,12 +147,11 @@ function Terminal() {
               onClick={() => {
                 setFilter(item);
                 setScrollTop(0);
+                followRef.current = true;
 
                 if (containerRef.current) {
                   containerRef.current.scrollTop = 0;
                 }
-
-                followRef.current = true;
               }}
               className={`px-2 py-1 text-xs rounded ${
                 filter === item
@@ -171,6 +171,7 @@ function Terminal() {
         >
           Clear Logs
         </button>
+
       </div>
 
       {/* Terminal output */}
@@ -183,7 +184,8 @@ function Terminal() {
           overflowAnchor: "none",
         }}
       >
-        {/* Top virtual spacer */}
+
+        {/* Top spacer */}
         <div
           style={{
             height: topSpacerHeight,
@@ -204,12 +206,13 @@ function Terminal() {
           </div>
         ))}
 
-        {/* Bottom virtual spacer */}
+        {/* Bottom spacer */}
         <div
           style={{
             height: bottomSpacerHeight,
           }}
         />
+
       </div>
     </div>
   );
