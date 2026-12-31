@@ -92,4 +92,5 @@ function Terminal() {
     const element = event.currentTarget;
 
     const distanceFromBottom =
-      element.scrollHeight
+          element.scrollHeight - element.scrollTop - element.clientHeight;
+};
