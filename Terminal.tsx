@@ -94,3 +94,4 @@ function Terminal() {
     const distanceFromBottom =
       element.scrollHeight - element.scrollTop - element.clientHeight;
   };
+  export default memo(Terminal);
