@@ -1,25 +1,6 @@
 
-// Owns the socket: crypto, parsing and batching stay off the UI thread.
-
-import {
-  deriveKey,
-  nonce,
-  open,
-  seal,
-} from "../crypto";
-
-import type {
-  ClientMessage,
-  LogEntry,
-  ServerMessage,
-} from "./types";
-
-interface Envelope {
-  t: "data";
-  seq: number;
-  iv: string;
-  body: string;
-}
+import { deriveKey, nonce, open, seal } from "./crypto";
+import type { ClientMessage, LogEntry, ServerMessage } from "./types";
 
 export type ToWorker = {
   do: "connect";
@@ -31,16 +12,20 @@ export type FromWorker =
   | ServerMessage
   | { kind: "error"; message: string };
 
-const post = (m: FromWorker) => {
-  (self as unknown as Worker).postMessage(m);
+interface Envelope {
+  t: "data";
+  seq: number;
+  iv: string;
+  body: string;
+}
+
+const post = (message: FromWorker) => {
+  self.postMessage(message);
 };
 
-let send: (m: ClientMessage) => void = () => {};
-
+let send: (message: ClientMessage) => void = () => {};
 let ws: WebSocket | null = null;
 let buffer: LogEntry[] = [];
-
-let active = false;
 
 setInterval(() => {
   if (buffer.length) {
@@ -53,61 +38,41 @@ setInterval(() => {
 
 function connect(url: string, token: string) {
   if (ws) {
-    active = false;
     ws.close();
   }
 
-  active = true;
-
-  const sock = (ws = new WebSocket(url));
+  const sock = new WebSocket(url);
+  ws = sock;
 
   let key: CryptoKey | null = null;
-  let clientNonce = "";
   let rx = 0;
   let tx = 0;
+
+  const clientNonce = nonce();
 
   let inbox = Promise.resolve();
   let outbox = Promise.resolve();
 
-  send = (m: ClientMessage) => {
+  send = (message: ClientMessage) => {
     outbox = outbox.then(async () => {
-      if (
-        !active ||
-        ws !== sock ||
-        sock.readyState !== WebSocket.OPEN
-      ) {
+      if (sock.readyState !== WebSocket.OPEN || !key) {
         return;
-      }
-
-      if (!key) {
-        throw new Error("Encryption key is not ready");
       }
 
       const frame = await seal(
         key,
         "c2s",
         tx++,
-        m
+        message
       );
 
-      if (
-        active &&
-        ws === sock &&
-        sock.readyState === WebSocket.OPEN
-      ) {
+      if (sock.readyState === WebSocket.OPEN) {
         sock.send(frame);
       }
-    }).catch(() => {
-      post({
-        kind: "error",
-        message: "Failed to send encrypted message",
-      });
     });
   };
 
   sock.onopen = () => {
-    clientNonce = nonce();
-
     sock.send(
       JSON.stringify({
         t: "hello",
@@ -116,17 +81,14 @@ function connect(url: string, token: string) {
     );
   };
 
-  sock.onmessage = (ev: MessageEvent) => {
+  sock.onmessage = (event: MessageEvent) => {
     inbox = inbox.then(async () => {
-      if (!active || ws !== sock) return;
-
-      if (typeof ev.data !== "string") {
+      if (typeof event.data !== "string") {
         throw new Error("Unexpected WebSocket message format");
       }
 
-      const frame = JSON.parse(ev.data);
+      const frame = JSON.parse(event.data);
 
-      // Initial unencrypted server challenge.
       if (!key) {
         if (
           frame.t !== "challenge" ||
@@ -141,16 +103,10 @@ function connect(url: string, token: string) {
           frame.nonce
         );
 
-        // Server expects an encrypted auth message.
-        send({
-          kind: "auth",
-        } as ClientMessage);
-
+        send({ kind: "auth", token } as ClientMessage);
         return;
       }
 
-      // All subsequent server messages use the
-      // shared AES-256-GCM envelope protocol.
       const message = await open<ServerMessage>(
         key,
         "s2c",
@@ -160,56 +116,45 @@ function connect(url: string, token: string) {
 
       if (message.kind === "logs") {
         buffer.push(...message.entries);
-      } else {
-        post(message);
       }
-    }).catch(() => {
-      if (active && ws === sock) {
-        post({
-          kind: "error",
-          message: "WebSocket message verification failed",
-        });
 
-        sock.close(4003, "rejected");
-      }
+      post(message);
+    }).catch((error: unknown) => {
+      post({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Message processing failed",
+      });
+
+      sock.close();
     });
   };
 
   sock.onerror = () => {
-    if (active && ws === sock) {
-      post({
-        kind: "error",
-        message: "WebSocket error",
-      });
-    }
+    post({
+      kind: "error",
+      message: "WebSocket error",
+    });
   };
 
   sock.onclose = () => {
     if (ws === sock) {
-      active = false;
-      send = () => {};
-
-      post({
-        kind: "error",
-        message: "WebSocket closed",
-      });
+      ws = null;
     }
+
+    post({
+      kind: "error",
+      message: "WebSocket closed",
+    });
   };
 }
 
-self.onmessage = (ev: MessageEvent<ToWorker>) => {
-  const msg = ev.data;
+self.onmessage = (event: MessageEvent<ToWorker>) => {
+  const message = event.data;
 
-  if (msg?.do === "connect") {
-    if (!msg.url || !msg.token) {
-      post({
-        kind: "error",
-        message: "Missing connection URL or token",
-      });
-
-      return;
-    }
-
-    connect(msg.url, msg.token);
+  if (message.do === "connect") {
+    connect(message.url, message.token);
   }
 };
