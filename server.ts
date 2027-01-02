@@ -1,4 +1,4 @@
-import { createServer } from "node:https";
+import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import os from "node:os";
@@ -245,11 +245,7 @@ const handle = app.getRequestHandler();
 const upgrade = app.getUpgradeHandler();
 
 const server = createServer(
-  {
-    key: readFileSync("certs/key.pem"),
-    cert: readFileSync("certs/cert.pem"),
-    minVersion: "TLSv1.3",
-  },
+  
   (q, r) => handle(q, r)
 );
 
