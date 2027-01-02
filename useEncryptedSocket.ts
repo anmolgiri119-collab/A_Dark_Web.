@@ -97,10 +97,6 @@ export function useEncryptedSocket() {
             }
             break;
 
-          case "closed":
-            disconnect();
-            break;
-
           case "heartbeat":
             useStore.setState({
               latency: Math.max(
