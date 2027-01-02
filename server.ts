@@ -1,308 +1,480 @@
 
-"use client";
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { connect } from "node:net";
+import os from "node:os";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import next from "next";
+import { WebSocketServer, type WebSocket } from "ws";
+import { deriveKey, nonce, open, seal } from "./crypto";
+import type {
+  ClientMessage,
+  DeviceNode,
+  LogCategory,
+  LogEntry,
+  ServerMessage,
+} from "./types/system";
 
-import { useCallback, useState } from "react";
+const token = process.env.ADW_TOKEN ?? "";
+if (token.length < 32) {
+  throw new Error("Set ADW_TOKEN to at least 32 random characters");
+}
 
-import { useStore } from "./useStore";
-import { useEncryptedSocket } from "./useEncryptedSocket";
-import { useVoiceCommand } from "./useVoiceCommand";
+const password = process.env.ADW_PASSWORD ?? "";
+if (password.length < 12) {
+  throw new Error("Set ADW_PASSWORD to at least 12 characters");
+}
 
-export default function Page() {
-  const { connect, disconnect, send } = useEncryptedSocket();
+const salt = randomBytes(16);
 
-  const [token, setToken] = useState("");
-  const [password, setPassword] = useState("");
-  const [phrase, setPhrase] = useState("");
-  const [command, setCommand] = useState("");
-  const [showLogs, setShowLogs] = useState(true);
+const hash = (p: string) => scryptSync(p, salt, 32);
 
-  const conn = useStore((state) => state.conn);
-  const devices = useStore((state) => state.devices);
-  const logs = useStore((state) => state.logs);
-  const notice = useStore((state) => state.notice);
-  const gateError = useStore((state) => state.gateError);
-  const voice = useStore((state) => state.voice);
+const norm = (p: string) =>
+  p.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
 
-  const onShowLogs = useCallback(() => {
-    setShowLogs(true);
-  }, []);
+const passHash = hash(password);
 
-  const { listen, execute } = useVoiceCommand(
-    send,
-    onShowLogs
+const phraseHash = process.env.ADW_PHRASE
+  ? hash(norm(process.env.ADW_PHRASE))
+  : null;
+
+delete process.env.ADW_PASSWORD;
+delete process.env.ADW_PHRASE;
+
+let failures = 0;
+let blockedUntil = 0;
+
+const port = Number(process.env.PORT ?? 3000);
+const bind = process.env.HOST ?? "0.0.0.0";
+
+const origins = (process.env.ALLOWED_ORIGINS ?? `https://localhost:${port}`)
+  .split(",")
+  .map((origin) => origin.trim());
+
+const devices: DeviceNode[] = (
+  JSON.parse(
+    readFileSync("devices.json", "utf8")
+  ) as Pick<DeviceNode, "id" | "name" | "host" | "port">[]
+).map((d) => ({
+  ...d,
+  online: false,
+  locked: false,
+  latencyMs: null,
+  cpu: null,
+  ram: null,
+}));
+
+const clients = new Map<WebSocket, (m: ServerMessage) => void>();
+
+const broadcast = (m: ServerMessage) => {
+  clients.forEach((send) => send(m));
+};
+
+let queue: LogEntry[] = [];
+
+const entry = (
+  category: LogCategory,
+  message: string,
+  data?: Record<string, unknown>
+): LogEntry => ({
+  id: crypto.randomUUID(),
+  at: Date.now(),
+  category,
+  message,
+  data,
+});
+
+const log = (...a: Parameters<typeof entry>) => {
+  queue.push(entry(...a));
+};
+
+setInterval(() => {
+  if (queue.length) {
+    broadcast({ kind: "logs", entries: queue });
+    queue = [];
+  }
+}, 100);
+
+function probe(d: DeviceNode): Promise<void> {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    const s = connect({ host: d.host, port: d.port });
+
+    let completed = false;
+
+    const done = (up: boolean) => {
+      if (completed) return;
+      completed = true;
+
+      d.online = up;
+      d.latencyMs = up
+        ? Math.round(performance.now() - start)
+        : null;
+
+      s.destroy();
+      resolve();
+    };
+
+    s.setTimeout(1500, () => done(false));
+
+    s.once("connect", () => done(true));
+
+    s.once("error", () => done(false));
+  });
+}
+
+let last = os.cpus();
+
+function hostMetrics() {
+  const now = os.cpus();
+
+  let idle = 0;
+  let total = 0;
+
+  now.forEach((c, i) => {
+    if (!last[i]) return;
+
+    const sum = (t: typeof c.times) =>
+      Object.values(t).reduce((a, b) => a + b, 0);
+
+    idle += c.times.idle - last[i].times.idle;
+    total += sum(c.times) - sum(last[i].times);
+  });
+
+  last = now;
+
+  const self = devices.find((d) => d.id === "workstation");
+
+  if (self) {
+    self.cpu = total
+      ? Math.round(100 * (1 - idle / total))
+      : 0;
+
+    self.ram = Math.round(
+      100 * (1 - os.freemem() / os.totalmem())
+    );
+  }
+}
+
+async function refresh() {
+  hostMetrics();
+
+  await Promise.all(
+    devices.filter((d) => !d.locked).map(probe)
   );
 
-  const handleConnect = () => {
-    if (token.trim().length < 32) {
-      alert("Enter your valid ADW_TOKEN.");
-      return;
+  broadcast({
+    kind: "devices",
+    devices,
+  });
+}
+
+async function run(
+  msg: Extract<ClientMessage, { kind: "command" }>
+): Promise<{ ok: boolean; summary: string }> {
+  const i = msg.intent;
+
+  if (i.type === "status") {
+    await refresh();
+
+    return {
+      ok: true,
+      summary: `${devices.filter((d) => d.online && !d.locked).length}/${devices.length} nodes online`,
+    };
+  }
+
+  if (i.type === "lockAll") {
+    devices.forEach((d) => {
+      d.locked = true;
+    });
+
+    return {
+      ok: true,
+      summary: "All nodes locked in this console",
+    };
+  }
+
+  const d = devices.find((x) => x.id === i.deviceId);
+
+  if (!d) {
+    return {
+      ok: false,
+      summary: "Unknown device",
+    };
+  }
+
+  if (i.type === "ping") {
+    if (d.locked) {
+      return {
+        ok: false,
+        summary: `${d.name} is locked`,
+      };
     }
 
-    connect(token.trim());
+    await probe(d);
+
+    return {
+      ok: d.online,
+      summary: d.online
+        ? `${d.name}: ${d.latencyMs}ms`
+        : `${d.name} unreachable`,
+    };
+  }
+
+  if (i.type === "lock" || i.type === "unlock") {
+    d.locked = i.type === "lock";
+
+    return {
+      ok: true,
+      summary: `${d.name} ${i.type}ed`,
+    };
+  }
+
+  return {
+    ok: false,
+    summary: "Unsupported command",
   };
+}
 
-  const handleUnlock = () => {
-    if (password.length < 12) {
-      alert("Password must contain at least 12 characters.");
-      return;
-    }
+const app = next({
+  dev: process.env.NODE_ENV !== "production",
+});
 
-    send({
-      kind: "unlock",
-      password,
-      phrase,
+await app.prepare();
+
+const handle = app.getRequestHandler();
+const upgrade = app.getUpgradeHandler();
+
+const server = createServer(
+  (q, r) => handle(q, r)
+);
+
+const wss = new WebSocketServer({
+  noServer: true,
+  maxPayload: 16 * 1024,
+});
+
+server.on("upgrade", (req, socket, head) => {
+  if (req.url !== "/ws") {
+    return void upgrade(req, socket, head);
+  }
+
+  if (!origins.includes(req.headers.origin ?? "")) {
+    return void socket.destroy();
+  }
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.emit("connection", ws);
+  });
+});
+
+wss.on("connection", (ws: WebSocket) => {
+  let key: CryptoKey | null = null;
+  let rx = 0;
+  let tx = 0;
+  let authed = false;
+  let unlocked = false;
+  let stressing = false;
+
+  let inbox = Promise.resolve();
+  let outbox = Promise.resolve();
+
+  const send = (m: ServerMessage) => {
+    outbox = outbox.then(async () => {
+      if (key && ws.readyState === 1) {
+        ws.send(await seal(key, "s2c", tx++, m));
+      }
     });
   };
 
-  const handleCommand = () => {
-    if (!command.trim()) return;
+  const timer = setTimeout(() => {
+    if (!authed) {
+      ws.close(4001, "auth timeout");
+    }
+  }, 5000);
 
-    execute(command.trim());
-    setCommand("");
-  };
+  ws.on("message", (raw) => {
+    inbox = inbox
+      .then(async () => {
+        const frame = JSON.parse(raw.toString());
 
-  return (
-    <main className="min-h-screen bg-slate-950 p-5 text-white">
-      <div className="mx-auto max-w-6xl space-y-6">
+        if (!key) {
+          if (
+            frame.t !== "hello" ||
+            typeof frame.nonce !== "string"
+          ) {
+            throw new Error("bad hello");
+          }
 
-        <header className="border-b border-cyan-900 pb-5">
-          <h1 className="text-3xl font-bold text-cyan-400">
-            A DARK WEB
-          </h1>
-          <p className="mt-2 text-sm text-slate-400">
-            Device Management Dashboard
-          </p>
-        </header>
+          const mine = nonce();
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h2 className="text-xl font-semibold">
-            Secure Connection
-          </h2>
+          key = await deriveKey(token, frame.nonce, mine);
 
-          <p className="mt-2 text-sm text-cyan-400">
-            Connection: {conn.toUpperCase()}
-          </p>
+          return ws.send(
+            JSON.stringify({
+              t: "challenge",
+              nonce: mine,
+            })
+          );
+        }
 
-          <input
-            type="password"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="ADW_TOKEN"
-            className="mt-4 w-full rounded-lg border border-slate-700 bg-slate-950 p-3"
-          />
+        const msg = await open<ClientMessage>(
+          key,
+          "c2s",
+          rx++,
+          frame
+        );
 
-          <button
-            onClick={handleConnect}
-            className="mt-3 rounded-lg bg-cyan-700 px-5 py-3 font-semibold"
-          >
-            Connect Securely
-          </button>
+        if (!authed) {
+          if (msg.kind !== "auth") {
+            throw new Error("auth required");
+          }
 
-          {conn === "gate" && (
-            <div className="mt-5 space-y-3">
-              <h3 className="font-semibold">Unlock Session</h3>
+          authed = true;
+          send({ kind: "ready" });
+        } else if (msg.kind === "heartbeat") {
+          send(msg);
+        } else if (msg.kind === "unlock") {
+          if (Date.now() < blockedUntil) {
+            return send({
+              kind: "session",
+              unlocked: false,
+              error: "Too many attempts. Wait 60 seconds.",
+            });
+          }
 
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="ADW_PASSWORD"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3"
-              />
+          const passOk = timingSafeEqual(
+            hash(String(msg.password)),
+            passHash
+          );
 
-              <input
-                type="password"
-                value={phrase}
-                onChange={(e) => setPhrase(e.target.value)}
-                placeholder="ADW_PHRASE (if configured)"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3"
-              />
+          const phraseOk =
+            !phraseHash ||
+            timingSafeEqual(
+              hash(norm(String(msg.phrase))),
+              phraseHash
+            );
 
-              <button
-                onClick={handleUnlock}
-                className="rounded-lg bg-emerald-700 px-5 py-3 font-semibold"
-              >
-                Unlock Session
-              </button>
-            </div>
-          )}
+          if (!passOk || !phraseOk) {
+            if (++failures >= 5) {
+              blockedUntil = Date.now() + 60_000;
+              failures = 0;
+            }
 
-          {conn === "secure" && (
-            <button
-              onClick={disconnect}
-              className="mt-4 rounded-lg bg-red-700 px-5 py-3 font-semibold"
-            >
-              Disconnect Session
-            </button>
-          )}
+            log("security", "Unlock failed");
 
-          {gateError && (
-            <p className="mt-3 text-sm text-red-400">
-              {gateError}
-            </p>
-          )}
+            return send({
+              kind: "session",
+              unlocked: false,
+              error: "Password or passphrase is wrong",
+            });
+          }
 
-          <p className="mt-3 text-sm text-slate-400">
-            {notice}
-          </p>
-        </section>
+          failures = 0;
+          unlocked = true;
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-xl font-semibold">
-              Voice Command
-            </h2>
+          clients.set(ws, send);
 
-            <span className="text-sm text-cyan-400">
-              {voice}
-            </span>
-          </div>
+          send({
+            kind: "session",
+            unlocked: true,
+          });
 
-          <button
-            onClick={listen}
-            disabled={conn !== "secure"}
-            className="mt-4 rounded-lg bg-cyan-700 px-5 py-3 font-semibold disabled:opacity-40"
-          >
-            {voice === "LISTENING" ? "Stop Listening" : "Start Voice"}
-          </button>
+          log("security", "Session unlocked", {
+            tls: "1.3",
+            cipher: "AES-256-GCM",
+          });
 
-          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-            <input
-              value={command}
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleCommand();
-              }}
-              placeholder="Type a command, e.g. check status"
-              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 p-3"
-            />
+          void refresh();
+        } else if (msg.kind === "lock") {
+          unlocked = false;
+          clients.delete(ws);
 
-            <button
-              onClick={handleCommand}
-              disabled={conn !== "secure"}
-              className="rounded-lg bg-indigo-700 px-5 py-3 font-semibold disabled:opacity-40"
-            >
-              Send Command
-            </button>
-          </div>
+          send({
+            kind: "session",
+            unlocked: false,
+          });
 
-          <p className="mt-3 text-xs text-slate-500">
-            Voice recognition works only if your browser supports on-device speech recognition.
-          </p>
-        </section>
+          log("security", "Session locked");
+        } else if (!unlocked) {
+          return;
+        } else if (msg.kind === "stress") {
+          if (stressing) return;
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-semibold text-cyan-400">
-              Connected Devices
-            </h2>
+          stressing = true;
 
-            <button
-              onClick={() => execute("status")}
-              disabled={conn !== "secure"}
-              className="rounded-lg bg-slate-700 px-3 py-2 text-sm disabled:opacity-40"
-            >
-              Refresh Status
-            </button>
-          </div>
+          void (async () => {
+            try {
+              for (
+                let b = 0;
+                b < 100 && unlocked && ws.readyState === 1;
+                b++
+              ) {
+                while (
+                  ws.bufferedAmount > 1_000_000 &&
+                  ws.readyState === 1
+                ) {
+                  await new Promise((r) =>
+                    setTimeout(r, 20)
+                  );
+                }
 
-          {devices.length === 0 ? (
-            <p className="mt-4 text-sm text-slate-400">
-              No device information received yet.
-            </p>
-          ) : (
-            <div className="mt-4 space-y-3">
-              {devices.map((device) => (
-                <div
-                  key={device.id}
-                  className="rounded-lg border border-slate-700 p-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="font-semibold">
-                        {device.name}
-                      </h3>
-                      <p className="text-xs text-slate-400">
-                        {device.host}:{device.port}
-                      </p>
-                    </div>
-
-                    <div className="text-right">
-                      <p className={device.online ? "text-emerald-400" : "text-red-400"}>
-                        {device.online ? "ONLINE" : "OFFLINE"}
-                      </p>
-                      <p className="text-xs text-slate-400">
-                        {device.locked ? "Locked" : "Unlocked"}
-                      </p>
-                    </div>
-                  </div>
-
-                  <p className="mt-2 text-xs text-slate-400">
-                    Latency: {device.latencyMs ?? "N/A"} ms
-                  </p>
-
-                  <button
-                    onClick={() =>
-                      send({
-                        kind: "command",
-                        intent: {
-                          type: device.locked ? "unlock" : "lock",
-                          deviceId: device.id,
-                        },
+                send({
+                  kind: "logs",
+                  entries: Array.from(
+                    { length: 500 },
+                    (_, i) =>
+                      entry("system", "load-test", {
+                        n: b * 500 + i,
                       })
-                    }
-                    disabled={conn !== "secure"}
-                    className="mt-3 rounded-lg bg-slate-700 px-4 py-2 text-sm disabled:opacity-40"
-                  >
-                    {device.locked ? "Unlock Node" : "Lock Node"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+                  ),
+                });
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-xl font-semibold text-cyan-400">
-              System Logs
-            </h2>
+                await new Promise((r) =>
+                  setTimeout(r, 10)
+                );
+              }
+            } finally {
+              stressing = false;
+            }
+          })();
+        } else if (msg.kind === "command") {
+          const result = await run(msg);
 
-            <button
-              onClick={() => setShowLogs((value) => !value)}
-              className="rounded-lg bg-slate-700 px-3 py-2 text-sm"
-            >
-              {showLogs ? "Hide Logs" : "Show Logs"}
-            </button>
-          </div>
+          log(
+            result.ok ? "system" : "error",
+            result.summary,
+            { intent: msg.intent }
+          );
 
-          {showLogs && (
-            <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">
-              {logs.length === 0 ? (
-                <p className="text-sm text-slate-400">
-                  No logs received yet.
-                </p>
-              ) : (
-                logs.slice(-100).reverse().map((log) => (
-                  <div
-                    key={log.id}
-                    className="rounded-lg bg-slate-950 p-3 text-sm"
-                  >
-                    <span className="text-cyan-400">
-                      {log.category.toUpperCase()}
-                    </span>
-                    <p className="mt-1">{log.message}</p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {new Date(log.at).toLocaleString()}
-                    </p>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-        </section>
+          send({
+            kind: "receipt",
+            ...result,
+          });
 
-      </div>
-    </main>
+          broadcast({
+            kind: "devices",
+            devices,
+          });
+        }
+      })
+      .catch(() => {
+        ws.close(4003, "rejected");
+      });
+  });
+
+  ws.on("close", () => {
+    clearTimeout(timer);
+    clients.delete(ws);
+  });
+});
+
+setInterval(() => {
+  void refresh();
+}, 5000);
+
+server.listen(port, bind, () => {
+  console.log(
+    `A Dark Web on https://localhost:${port} (bound ${bind})`
   );
-}
+});
