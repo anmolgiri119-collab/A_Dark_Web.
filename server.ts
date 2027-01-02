@@ -258,11 +258,6 @@ server.on("upgrade", (req, socket, head) => {
   if (req.url !== "/ws") {
     return void upgrade(req, socket, head);
   }
-
-  if (!origins.includes(req.headers.origin ?? "")) {
-    return void socket.destroy();
-  }
-
   wss.handleUpgrade(req, socket, head, (ws) => {
     wss.emit("connection", ws);
   });
