@@ -32,9 +32,12 @@ export function useEncryptedSocket() {
   }, []);
 
   const disconnect = useCallback(() => {
-    if (worker.current) {
-      worker.current.terminate();
-      worker.current = null;
+    const currentWorker = worker.current;
+
+    worker.current = null;
+
+    if (currentWorker) {
+      currentWorker.terminate();
     }
 
     useStore.setState({
@@ -61,6 +64,8 @@ export function useEncryptedSocket() {
       currentWorker.onmessage = (
         event: MessageEvent<FromWorker>
       ) => {
+        if (worker.current !== currentWorker) return;
+
         const message = event.data;
 
         if (!message) return;
@@ -88,9 +93,7 @@ export function useEncryptedSocket() {
             break;
 
           case "closed":
-            if (worker.current === currentWorker) {
-              disconnect();
-            }
+            disconnect();
             break;
 
           case "heartbeat":
@@ -141,6 +144,8 @@ export function useEncryptedSocket() {
       };
 
       currentWorker.onerror = () => {
+        if (worker.current !== currentWorker) return;
+
         useStore.setState({
           gateError: "Worker failed to load or execute.",
         });
@@ -167,8 +172,9 @@ export function useEncryptedSocket() {
 
   useEffect(() => {
     return () => {
-      worker.current?.terminate();
+      const currentWorker = worker.current;
       worker.current = null;
+      currentWorker?.terminate();
     };
   }, []);
 
