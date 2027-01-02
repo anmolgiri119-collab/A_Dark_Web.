@@ -1,71 +1,215 @@
+
 // Owns the socket: crypto, parsing and batching stay off the UI thread.
-import { deriveKey, nonce, open, seal } from "../lib/crypto";
-import type { ClientMessage, LogEntry, ServerMessage } from "./types";
 
-export type ToWorker = { do: "connect"; url: string; token: string };
-export type FromWorker = ServerMessage | { kind: "error"; message: string };
+import {
+  deriveKey,
+  nonce,
+  open,
+  seal,
+} from "../crypto";
 
-const post = (m: FromWorker) =&gt; (self as unknown as Worker).postMessage(m);
-let send: (m: ClientMessage) =&gt; void = () =&gt; {};
+import type {
+  ClientMessage,
+  LogEntry,
+  ServerMessage,
+} from "./types";
+
+interface Envelope {
+  t: "data";
+  seq: number;
+  iv: string;
+  body: string;
+}
+
+export type ToWorker = {
+  do: "connect";
+  url: string;
+  token: string;
+};
+
+export type FromWorker =
+  | ServerMessage
+  | { kind: "error"; message: string };
+
+const post = (m: FromWorker) => {
+  (self as unknown as Worker).postMessage(m);
+};
+
+let send: (m: ClientMessage) => void = () => {};
+
 let ws: WebSocket | null = null;
 let buffer: LogEntry[] = [];
 
-setInterval(() =&gt; {
+let active = false;
+
+setInterval(() => {
   if (buffer.length) {
-    post({ kind: "logs", entries: buffer.splice(0, buffer.length) });
+    post({
+      kind: "logs",
+      entries: buffer.splice(0, buffer.length),
+    });
   }
 }, 1000);
 
 function connect(url: string, token: string) {
-  const sock = (ws = new WebSocket(url));
-  let key: CryptoKey | null = null, rx = 0, tx = 0;
-  let inbox = Promise.resolve(), outbox = Promise.resolve();
+  if (ws) {
+    active = false;
+    ws.close();
+  }
 
-  send = m =&gt; {
-    outbox = outbox.then(async () =&gt; {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      if (!key) {
-        sock.send(JSON.stringify(m));
+  active = true;
+
+  const sock = (ws = new WebSocket(url));
+
+  let key: CryptoKey | null = null;
+  let clientNonce = "";
+  let rx = 0;
+  let tx = 0;
+
+  let inbox = Promise.resolve();
+  let outbox = Promise.resolve();
+
+  send = (m: ClientMessage) => {
+    outbox = outbox.then(async () => {
+      if (
+        !active ||
+        ws !== sock ||
+        sock.readyState !== WebSocket.OPEN
+      ) {
         return;
       }
-      const plain = new TextEncoder().encode(JSON.stringify(m));
-      const n = await nonce(++tx);
-      const cipher = await seal(key, n, plain);
-      sock.send(cipher);
+
+      if (!key) {
+        throw new Error("Encryption key is not ready");
+      }
+
+      const frame = await seal(
+        key,
+        "c2s",
+        tx++,
+        m
+      );
+
+      if (
+        active &&
+        ws === sock &&
+        sock.readyState === WebSocket.OPEN
+      ) {
+        sock.send(frame);
+      }
+    }).catch(() => {
+      post({
+        kind: "error",
+        message: "Failed to send encrypted message",
+      });
     });
   };
 
-  sock.onopen = () =&gt; sock.send(JSON.stringify({ kind: "auth", token }));
+  sock.onopen = () => {
+    clientNonce = nonce();
 
-  sock.onmessage = ev =&gt; {
-    inbox = inbox.then(async () =&gt; {
-      const data = ev.data;
-      if (typeof data === "string") {
-        const m = JSON.parse(data) as ServerMessage;
-        if (m.kind === "welcome") {
-          key = await deriveKey(token, m.salt);
+    sock.send(
+      JSON.stringify({
+        t: "hello",
+        nonce: clientNonce,
+      })
+    );
+  };
+
+  sock.onmessage = (ev: MessageEvent) => {
+    inbox = inbox.then(async () => {
+      if (!active || ws !== sock) return;
+
+      if (typeof ev.data !== "string") {
+        throw new Error("Unexpected WebSocket message format");
+      }
+
+      const frame = JSON.parse(ev.data);
+
+      // Initial unencrypted server challenge.
+      if (!key) {
+        if (
+          frame.t !== "challenge" ||
+          typeof frame.nonce !== "string"
+        ) {
+          throw new Error("Invalid server challenge");
         }
-        if (m.kind === "logs") buffer.push(...m.entries);
-        post(m);
+
+        key = await deriveKey(
+          token,
+          clientNonce,
+          frame.nonce
+        );
+
+        // Server expects an encrypted auth message.
+        send({
+          kind: "auth",
+        } as ClientMessage);
+
+        return;
+      }
+
+      // All subsequent server messages use the
+      // shared AES-256-GCM envelope protocol.
+      const message = await open<ServerMessage>(
+        key,
+        "s2c",
+        rx++,
+        frame as Envelope
+      );
+
+      if (message.kind === "logs") {
+        buffer.push(...message.entries);
       } else {
-        if (!key) return;
-        const buf = data instanceof ArrayBuffer ? data : await data.arrayBuffer();
-        const n = await nonce(++rx);
-        const plain = await open(key, n, buf);
-        const m = JSON.parse(new TextDecoder().decode(plain)) as ServerMessage;
-        if (m.kind === "logs") buffer.push(...m.entries);
-        post(m);
+        post(message);
+      }
+    }).catch(() => {
+      if (active && ws === sock) {
+        post({
+          kind: "error",
+          message: "WebSocket message verification failed",
+        });
+
+        sock.close(4003, "rejected");
       }
     });
   };
 
-  sock.onerror = () =&gt; post({ kind: "error", message: "WebSocket error" });
-  sock.onclose = () =&gt; post({ kind: "error", message: "WebSocket closed" });
+  sock.onerror = () => {
+    if (active && ws === sock) {
+      post({
+        kind: "error",
+        message: "WebSocket error",
+      });
+    }
+  };
+
+  sock.onclose = () => {
+    if (ws === sock) {
+      active = false;
+      send = () => {};
+
+      post({
+        kind: "error",
+        message: "WebSocket closed",
+      });
+    }
+  };
 }
 
-self.onmessage = ev =&gt; {
-  const msg = ev.data as ToWorker;
-  if (msg.do === "connect") {
+self.onmessage = (ev: MessageEvent<ToWorker>) => {
+  const msg = ev.data;
+
+  if (msg?.do === "connect") {
+    if (!msg.url || !msg.token) {
+      post({
+        kind: "error",
+        message: "Missing connection URL or token",
+      });
+
+      return;
+    }
+
     connect(msg.url, msg.token);
   }
 };
