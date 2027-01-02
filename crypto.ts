@@ -11,19 +11,12 @@ type Dir = "c2s" | "s2c";
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-/**
- * Convert Uint8Array into a safe ArrayBuffer.
- * Fixes TypeScript BufferSource compatibility errors.
- */
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);
   return buffer;
 }
 
-/**
- * Encode binary data to Base64.
- */
 const b64 = (input: ArrayBuffer | Uint8Array): string => {
   const bytes =
     input instanceof ArrayBuffer
@@ -39,10 +32,15 @@ const b64 = (input: ArrayBuffer | Uint8Array): string => {
   return btoa(binary);
 };
 
-/**
- * Decode Base64 into Uint8Array.
- */
 const unb64 = (value: string): Uint8Array => {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    !/^[A-Za-z0-9+/]*={0,2}$/.test(value)
+  ) {
+    throw new Error("Invalid Base64 data");
+  }
+
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
 
@@ -53,21 +51,23 @@ const unb64 = (value: string): Uint8Array => {
   return bytes;
 };
 
-/**
- * Generate secure random nonce.
- */
 export const nonce = (): string => {
   return b64(crypto.getRandomValues(new Uint8Array(16)));
 };
 
-/**
- * Derive AES-256-GCM key using HKDF.
- */
 export async function deriveKey(
   token: string,
   clientNonce: string,
   serverNonce: string
 ): Promise<CryptoKey> {
+  if (
+    !token ||
+    !clientNonce ||
+    !serverNonce
+  ) {
+    throw new Error("Missing key derivation input");
+  }
+
   const base = await crypto.subtle.importKey(
     "raw",
     toArrayBuffer(enc.encode(token)),
@@ -95,23 +95,21 @@ export async function deriveKey(
   );
 }
 
-/**
- * Encrypt message using AES-256-GCM.
- */
 export async function seal(
   key: CryptoKey,
   dir: Dir,
   seq: number,
   msg: unknown
 ): Promise<string> {
-  if (!Number.isSafeInteger(seq) || seq < 0) {
+  if (
+    !Number.isSafeInteger(seq) ||
+    seq < 0
+  ) {
     throw new Error("Invalid message sequence");
   }
 
   const iv = crypto.getRandomValues(new Uint8Array(12));
-
   const additionalData = enc.encode(`${dir}:${seq}`);
-
   const plaintext = enc.encode(JSON.stringify(msg));
 
   const body = await crypto.subtle.encrypt(
@@ -134,9 +132,6 @@ export async function seal(
   return JSON.stringify(envelope);
 }
 
-/**
- * Decrypt and verify encrypted message.
- */
 export async function open<T>(
   key: CryptoKey,
   dir: Dir,
@@ -158,7 +153,10 @@ export async function open<T>(
   const iv = unb64(envelope.iv);
   const encryptedBody = unb64(envelope.body);
 
-  if (iv.byteLength !== 12 || encryptedBody.byteLength < 16) {
+  if (
+    iv.byteLength !== 12 ||
+    encryptedBody.byteLength < 16
+  ) {
     throw new Error("Invalid encrypted message data");
   }
 
