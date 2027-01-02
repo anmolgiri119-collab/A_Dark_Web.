@@ -10,7 +10,7 @@ import type {
   ClientMessage,
   LogEntry,
   ServerMessage,
-} from "./system";
+} from "./types/system";
 
 interface Envelope {
   t: "data";
@@ -43,7 +43,6 @@ const post = (message: FromWorker) => {
 
 let ws: WebSocket | null = null;
 let buffer: LogEntry[] = [];
-
 let active = false;
 
 setInterval(() => {
@@ -75,41 +74,43 @@ function connect(url: string, token: string) {
   let outbox = Promise.resolve();
 
   function send(message: ClientMessage) {
-    outbox = outbox.then(async () => {
-      if (
-        !active ||
-        ws !== sock ||
-        sock.readyState !== WebSocket.OPEN
-      ) {
-        return;
-      }
+    outbox = outbox
+      .then(async () => {
+        if (
+          !active ||
+          ws !== sock ||
+          sock.readyState !== WebSocket.OPEN
+        ) {
+          return;
+        }
 
-      if (!key) {
-        throw new Error("Encryption key is not ready");
-      }
+        if (!key) {
+          throw new Error("Encryption key is not ready");
+        }
 
-      const frame = await seal(
-        key,
-        "c2s",
-        tx++,
-        message
-      );
+        const frame = await seal(
+          key,
+          "c2s",
+          tx++,
+          message
+        );
 
-      if (
-        active &&
-        ws === sock &&
-        sock.readyState === WebSocket.OPEN
-      ) {
-        sock.send(frame);
-      }
-    }).catch(() => {
-      if (active && ws === sock) {
-        post({
-          kind: "error",
-          message: "Failed to send encrypted message",
-        });
-      }
-    });
+        if (
+          active &&
+          ws === sock &&
+          sock.readyState === WebSocket.OPEN
+        ) {
+          sock.send(frame);
+        }
+      })
+      .catch(() => {
+        if (active && ws === sock) {
+          post({
+            kind: "error",
+            message: "Failed to send encrypted message",
+          });
+        }
+      });
   }
 
   sock.onopen = () => {
@@ -122,59 +123,61 @@ function connect(url: string, token: string) {
   };
 
   sock.onmessage = (event: MessageEvent) => {
-    inbox = inbox.then(async () => {
-      if (!active || ws !== sock) return;
+    inbox = inbox
+      .then(async () => {
+        if (!active || ws !== sock) return;
 
-      if (typeof event.data !== "string") {
-        throw new Error("Invalid WebSocket message");
-      }
-
-      const frame = JSON.parse(event.data);
-
-      if (!key) {
-        if (
-          frame.t !== "challenge" ||
-          typeof frame.nonce !== "string"
-        ) {
-          throw new Error("Invalid server challenge");
+        if (typeof event.data !== "string") {
+          throw new Error("Invalid WebSocket message");
         }
 
-        key = await deriveKey(
-          token,
-          clientNonce,
-          frame.nonce
+        const frame = JSON.parse(event.data);
+
+        if (!key) {
+          if (
+            frame.t !== "challenge" ||
+            typeof frame.nonce !== "string"
+          ) {
+            throw new Error("Invalid server challenge");
+          }
+
+          key = await deriveKey(
+            token,
+            clientNonce,
+            frame.nonce
+          );
+
+          send({ kind: "auth" });
+          return;
+        }
+
+        const message = await open<ServerMessage>(
+          key,
+          "s2c",
+          rx++,
+          frame as Envelope
         );
 
-        send({ kind: "auth" });
-        return;
-      }
+        if (message.kind === "logs") {
+          buffer.push(...message.entries);
+          return;
+        }
 
-      const message = await open<ServerMessage>(
-        key,
-        "s2c",
-        rx++,
-        frame as Envelope
-      );
+        post(message);
+      })
+      .catch((error: unknown) => {
+        if (!active || ws !== sock) return;
 
-      if (message.kind === "logs") {
-        buffer.push(...message.entries);
-        return;
-      }
+        post({
+          kind: "error",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Message processing failed",
+        });
 
-      post(message);
-    }).catch((error: unknown) => {
-      if (!active || ws !== sock) return;
-
-      post({
-        kind: "error",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Message processing failed",
+        sock.close(4003, "rejected");
       });
-
-      sock.close(4003, "rejected");
-    });
   };
 
   sock.onerror = () => {
@@ -201,7 +204,9 @@ function connect(url: string, token: string) {
   return send;
 }
 
-let workerSend: ((message: ClientMessage) => void) | null = null;
+let workerSend:
+  | ((message: ClientMessage) => void)
+  | null = null;
 
 self.onmessage = (event: MessageEvent<ToWorker>) => {
   const message = event.data;
@@ -214,9 +219,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
     return;
   }
 
-  if (message.do === "send") {
-    if (workerSend) {
-      workerSend(message.message);
-    }
+  if (message.do === "send" && workerSend) {
+    workerSend(message.message);
   }
 };
