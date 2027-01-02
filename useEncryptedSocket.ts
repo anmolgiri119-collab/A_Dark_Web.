@@ -14,7 +14,7 @@ import type {
 import type {
   FromWorker,
   ToWorker,
-} from "./workers/streamWorker";
+} from "./streamWorker";
 
 const wiped = {
   latency: null,
@@ -33,12 +33,9 @@ export function useEncryptedSocket() {
 
   const disconnect = useCallback(() => {
     const currentWorker = worker.current;
-
     worker.current = null;
 
-    if (currentWorker) {
-      currentWorker.terminate();
-    }
+    currentWorker?.terminate();
 
     useStore.setState({
       ...wiped,
@@ -56,7 +53,7 @@ export function useEncryptedSocket() {
       });
 
       const currentWorker = new Worker(
-        new URL("./workers/streamWorker.ts", import.meta.url)
+        new URL("./streamWorker.ts", import.meta.url)
       );
 
       worker.current = currentWorker;
@@ -67,14 +64,11 @@ export function useEncryptedSocket() {
         if (worker.current !== currentWorker) return;
 
         const message = event.data;
-
         if (!message) return;
 
         switch (message.kind) {
           case "ready":
-            useStore.setState({
-              conn: "gate",
-            });
+            useStore.setState({ conn: "gate" });
             break;
 
           case "session":
@@ -128,9 +122,7 @@ export function useEncryptedSocket() {
 
             setTimeout(() => {
               if (worker.current === currentWorker) {
-                useStore.setState({
-                  voice: "IDLE",
-                });
+                useStore.setState({ voice: "IDLE" });
               }
             }, 2000);
             break;
@@ -164,7 +156,7 @@ export function useEncryptedSocket() {
     (message: ClientMessage) => {
       tell({
         do: "send",
-        msg: message,
+        message,
       });
     },
     [tell]
