@@ -16,12 +16,23 @@ import type {
   ToWorker,
 } from "./streamWorker";
 
-const wiped = {
+type StoreState = {
+  devices: DeviceNode[];
+  logs: LogEntry[];
+  conn: "locked" | "connecting" | "gate" | "secure";
+  latency: number | null;
+  voice: "IDLE" | "LISTENING" | "PROCESSING" | "EXECUTING" | "CONFIRMED";
+  notice: string;
+  frozen: LogEntry[] | null;
+  gateError: string;
+};
+
+const wiped: Partial<StoreState> = {
   latency: null,
-  devices: [] as DeviceNode[],
-  logs: [] as LogEntry[],
+  devices: [],
+  logs: [],
   frozen: null,
-  voice: "IDLE" as const,
+  voice: "IDLE",
 };
 
 export function useEncryptedSocket() {
@@ -122,7 +133,9 @@ export function useEncryptedSocket() {
 
             setTimeout(() => {
               if (worker.current === currentWorker) {
-                useStore.setState({ voice: "IDLE" });
+                useStore.setState({
+                  voice: "IDLE",
+                });
               }
             }, 2000);
             break;
