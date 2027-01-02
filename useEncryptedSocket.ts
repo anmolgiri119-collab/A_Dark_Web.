@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 
-import { useStore } from "./store/useStore";
+import { useStore } from "./useStore";
 
 import type {
   ClientMessage,
