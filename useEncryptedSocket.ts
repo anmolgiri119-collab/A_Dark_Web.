@@ -1,39 +1,22 @@
 
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
 
 import { useStore } from "./useStore";
 
 import type {
   ClientMessage,
-  DeviceNode,
-  LogEntry,
 } from "./types/system";
 
 import type {
   FromWorker,
   ToWorker,
 } from "./streamWorker";
-
-type StoreState = {
-  devices: DeviceNode[];
-  logs: LogEntry[];
-  conn: "locked" | "connecting" | "gate" | "secure";
-  latency: number | null;
-  voice: "IDLE" | "LISTENING" | "PROCESSING" | "EXECUTING" | "CONFIRMED";
-  notice: string;
-  frozen: LogEntry[] | null;
-  gateError: string;
-};
-
-const wiped: Partial<StoreState> = {
-  latency: null,
-  devices: [],
-  logs: [],
-  frozen: null,
-  voice: "IDLE",
-};
 
 export function useEncryptedSocket() {
   const worker = useRef<Worker | null>(null);
@@ -49,8 +32,14 @@ export function useEncryptedSocket() {
     currentWorker?.terminate();
 
     useStore.setState({
-      ...wiped,
+      devices: [],
+      logs: [],
       conn: "locked",
+      latency: null,
+      voice: "IDLE",
+      frozen: null,
+      gateError: "",
+      notice: "Session disconnected",
     });
   }, []);
 
@@ -61,6 +50,7 @@ export function useEncryptedSocket() {
       useStore.setState({
         conn: "connecting",
         gateError: "",
+        notice: "Connecting securely...",
       });
 
       const currentWorker = new Worker(
@@ -79,7 +69,10 @@ export function useEncryptedSocket() {
 
         switch (message.kind) {
           case "ready":
-            useStore.setState({ conn: "gate" });
+            useStore.setState({
+              conn: "gate",
+              notice: "Connection ready. Unlock session.",
+            });
             break;
 
           case "session":
@@ -87,12 +80,18 @@ export function useEncryptedSocket() {
               useStore.setState({
                 conn: "secure",
                 gateError: "",
+                notice: "Secure session unlocked",
               });
             } else {
               useStore.setState({
-                ...wiped,
+                devices: [],
+                logs: [],
                 conn: "gate",
+                latency: null,
+                voice: "IDLE",
+                frozen: null,
                 gateError: message.error ?? "",
+                notice: "Session locked",
               });
             }
             break;
@@ -127,18 +126,12 @@ export function useEncryptedSocket() {
               notice: message.summary,
             });
 
-            setTimeout(() => {
-              if (worker.current === currentWorker) {
-                useStore.setState({
-                  voice: "IDLE",
-                });
-              }
-            }, 2000);
             break;
 
           case "error":
             useStore.setState({
               gateError: message.message,
+              notice: "Connection error",
             });
             break;
         }
@@ -148,7 +141,9 @@ export function useEncryptedSocket() {
         if (worker.current !== currentWorker) return;
 
         useStore.setState({
+          conn: "locked",
           gateError: "Worker failed to load or execute.",
+          notice: "Worker error",
         });
       };
 
