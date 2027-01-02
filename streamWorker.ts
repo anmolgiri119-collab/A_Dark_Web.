@@ -1,16 +1,16 @@
 
-import { deriveKey, nonce, open, seal } from "./crypto";
-import type { ClientMessage, LogEntry, ServerMessage } from "./types";
+import {
+  deriveKey,
+  nonce,
+  open,
+  seal,
+} from "./crypto";
 
-export type ToWorker = {
-  do: "connect";
-  url: string;
-  token: string;
-};
-
-export type FromWorker =
-  | ServerMessage
-  | { kind: "error"; message: string };
+import type {
+  ClientMessage,
+  LogEntry,
+  ServerMessage,
+} from "./system";
 
 interface Envelope {
   t: "data";
@@ -19,16 +19,35 @@ interface Envelope {
   body: string;
 }
 
+export type ToWorker =
+  | {
+      do: "connect";
+      url: string;
+      token: string;
+    }
+  | {
+      do: "send";
+      message: ClientMessage;
+    };
+
+export type FromWorker =
+  | ServerMessage
+  | {
+      kind: "error";
+      message: string;
+    };
+
 const post = (message: FromWorker) => {
   self.postMessage(message);
 };
 
-let send: (message: ClientMessage) => void = () => {};
 let ws: WebSocket | null = null;
 let buffer: LogEntry[] = [];
 
+let active = false;
+
 setInterval(() => {
-  if (buffer.length) {
+  if (buffer.length > 0) {
     post({
       kind: "logs",
       entries: buffer.splice(0, buffer.length),
@@ -38,11 +57,13 @@ setInterval(() => {
 
 function connect(url: string, token: string) {
   if (ws) {
+    active = false;
     ws.close();
   }
 
   const sock = new WebSocket(url);
   ws = sock;
+  active = true;
 
   let key: CryptoKey | null = null;
   let rx = 0;
@@ -53,10 +74,18 @@ function connect(url: string, token: string) {
   let inbox = Promise.resolve();
   let outbox = Promise.resolve();
 
-  send = (message: ClientMessage) => {
+  function send(message: ClientMessage) {
     outbox = outbox.then(async () => {
-      if (sock.readyState !== WebSocket.OPEN || !key) {
+      if (
+        !active ||
+        ws !== sock ||
+        sock.readyState !== WebSocket.OPEN
+      ) {
         return;
+      }
+
+      if (!key) {
+        throw new Error("Encryption key is not ready");
       }
 
       const frame = await seal(
@@ -66,11 +95,22 @@ function connect(url: string, token: string) {
         message
       );
 
-      if (sock.readyState === WebSocket.OPEN) {
+      if (
+        active &&
+        ws === sock &&
+        sock.readyState === WebSocket.OPEN
+      ) {
         sock.send(frame);
       }
+    }).catch(() => {
+      if (active && ws === sock) {
+        post({
+          kind: "error",
+          message: "Failed to send encrypted message",
+        });
+      }
     });
-  };
+  }
 
   sock.onopen = () => {
     sock.send(
@@ -83,8 +123,10 @@ function connect(url: string, token: string) {
 
   sock.onmessage = (event: MessageEvent) => {
     inbox = inbox.then(async () => {
+      if (!active || ws !== sock) return;
+
       if (typeof event.data !== "string") {
-        throw new Error("Unexpected WebSocket message format");
+        throw new Error("Invalid WebSocket message");
       }
 
       const frame = JSON.parse(event.data);
@@ -103,7 +145,7 @@ function connect(url: string, token: string) {
           frame.nonce
         );
 
-        send({ kind: "auth", token } as ClientMessage);
+        send({ kind: "auth" });
         return;
       }
 
@@ -116,10 +158,13 @@ function connect(url: string, token: string) {
 
       if (message.kind === "logs") {
         buffer.push(...message.entries);
+        return;
       }
 
       post(message);
     }).catch((error: unknown) => {
+      if (!active || ws !== sock) return;
+
       post({
         kind: "error",
         message:
@@ -128,19 +173,22 @@ function connect(url: string, token: string) {
             : "Message processing failed",
       });
 
-      sock.close();
+      sock.close(4003, "rejected");
     });
   };
 
   sock.onerror = () => {
-    post({
-      kind: "error",
-      message: "WebSocket error",
-    });
+    if (active && ws === sock) {
+      post({
+        kind: "error",
+        message: "WebSocket error",
+      });
+    }
   };
 
   sock.onclose = () => {
     if (ws === sock) {
+      active = false;
       ws = null;
     }
 
@@ -149,12 +197,26 @@ function connect(url: string, token: string) {
       message: "WebSocket closed",
     });
   };
+
+  return send;
 }
+
+let workerSend: ((message: ClientMessage) => void) | null = null;
 
 self.onmessage = (event: MessageEvent<ToWorker>) => {
   const message = event.data;
 
   if (message.do === "connect") {
-    connect(message.url, message.token);
+    workerSend = connect(
+      message.url,
+      message.token
+    );
+    return;
+  }
+
+  if (message.do === "send") {
+    if (workerSend) {
+      workerSend(message.message);
+    }
   }
 };
